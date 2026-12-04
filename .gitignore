@@ -1,0 +1,21 @@
+# Go
+*.exe
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+*.prof
+go.work
+go.work.sum
+
+# Бинарник солвера (go build -o tsp-solver ./cmd/solver)
+tsp-solver
+
+# Python-часть
+experiments/.venv/
+__pycache__/
+*.pyc
+
+# Артефакты экспериментов (перегенерируются оркестратором)
+results/
