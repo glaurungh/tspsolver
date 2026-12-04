@@ -40,7 +40,7 @@ func tryTwoOpt(t *tour.Tour, m [][]float64, i, j int, dl []bool) bool {
 // (plan.md §5.2–§5.3). Возвращает число применённых улучшающих ходов.
 // progress вызывается после каждого улучшающего хода (может быть nil).
 func TwoOptToConvergence(t *tour.Tour, m [][]float64, neigh [][]int32, dl []bool,
-	progress func(iter int64)) int64 {
+	progress func(iter int64, best float64)) int64 {
 	n := t.Len()
 	var moves int64
 	for {
@@ -57,7 +57,7 @@ func TwoOptToConvergence(t *tour.Tour, m [][]float64, neigh [][]int32, dl []bool
 					found = true
 					improved = true
 					if progress != nil {
-						progress(moves)
+						progress(moves, t.Length())
 					}
 					break // позиция i теперь занята другим городом — дальше по кругу
 				}

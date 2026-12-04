@@ -124,22 +124,25 @@ func run(args []string, out io.Writer) error {
 	start := time.Now() // часы — только тайминги протокола и бюджет, не решения (AGENTS.md §6)
 
 	// Прогресс: точные — раз в секунду (plan.md §4.7), эвристики — ≈250 мс (Прил. B).
-	var progressFn func(iter int64)
+	var progressFn func(iter int64, best float64)
 	if *progress {
 		interval := 250 * time.Millisecond
 		if *algo == "exact" || *algo == "bruteforce" {
 			interval = time.Second
 		}
 		last := time.Time{}
-		progressFn = func(iter int64) {
+		progressFn = func(iter int64, best float64) {
 			now := time.Now()
 			if now.Sub(last) < interval {
 				return
 			}
 			last = now
-			// Точные не имеют incumbent до конца — best = 0 (строка только про живость).
-			_ = emit(out, progressLine{Type: "progress", Iter: iter, Best: 0, ElapsedMS: now.Sub(start).Milliseconds()})
+			_ = emit(out, progressLine{Type: "progress", Iter: iter, Best: best, ElapsedMS: now.Sub(start).Milliseconds()})
 		}
+	}
+	var exactProgress func(int64)
+	if progressFn != nil {
+		exactProgress = func(done int64) { progressFn(done, 0) } // у точных нет incumbent до конца
 	}
 
 	var order []int32
@@ -147,27 +150,43 @@ func run(args []string, out io.Writer) error {
 	var iters, evals int64
 	switch *algo {
 	case "exact":
-		order, best, iters, err = exact.HeldKarp(m, progressFn)
+		order, best, iters, err = exact.HeldKarp(m, exactProgress)
 		if err != nil {
 			return err
 		}
 		evals = 1 // полная длина тура считается один раз на финале
 	case "bruteforce":
-		order, best, iters, err = exact.Bruteforce(m, progressFn)
+		order, best, iters, err = exact.Bruteforce(m, exactProgress)
 		if err != nil {
 			return err
 		}
 		evals = iters // каждая перестановка — одно вычисление длины
 	case "ls":
 		r := rng.New(*seed)
-		tr, err := tour.New(r.Permutation(inst.Dimension), m)
-		if err != nil {
-			return err
+		tr, terr := initialTour(inst, m, hyper, r)
+		if terr != nil {
+			return terr
 		}
 		length, moves := ls.LocalSearch(tr, m, ls.Config{NeighborK: optInt(hyper, "neighbor_k", 0)}, progressFn)
 		order, best, iters, evals = tr.Order(), length, moves, 1
+	case "ils":
+		if *timeLimit <= 0 {
+			return fmt.Errorf("ils требует положительный -time-limit (например, -time-limit 10s)")
+		}
+		r := rng.New(*seed)
+		tr, terr := initialTour(inst, m, hyper, r)
+		if terr != nil {
+			return terr
+		}
+		lsCfg := ls.Config{NeighborK: optInt(hyper, "neighbor_k", 0)}
+		ls.LocalSearch(tr, m, lsCfg, nil)
+		ord, bestLen, iter, ilErr := ls.ILS(tr, m, r, lsCfg, *timeLimit, progressFn)
+		if ilErr != nil {
+			return ilErr
+		}
+		order, best, iters, evals = ord, bestLen, iter, iter+1
 	default:
-		// Заглушка каркаса для ils/ga/ma — подключаются вехами M3–M5.
+		// Заглушка каркаса для ga/ma — подключаются вехами M4–M5.
 		id := make([]int32, inst.Dimension)
 		for i := range id {
 			id[i] = int32(i)
@@ -234,6 +253,30 @@ func optInt(hyper map[string]any, key string, def int) int {
 		return int(v)
 	}
 	return def
+}
+
+// optString достаёт строковый гиперпараметр из -params.
+func optString(hyper map[string]any, key, def string) string {
+	if v, ok := hyper[key].(string); ok {
+		return v
+	}
+	return def
+}
+
+// initialTour строит стартовый тур: случайная перестановка (дефолт) или жадный
+// «ближайший сосед» — plan.md §5.6, ключ -params start=greedy (для E3).
+func initialTour(inst *tsplib.Instance, m [][]float64, hyper map[string]any, r *rng.RNG) (*tour.Tour, error) {
+	var order []int32
+	mode := optString(hyper, "start", "random")
+	switch mode {
+	case "greedy":
+		order = ls.NearestNeighbor(m)
+	case "random":
+		order = r.Permutation(inst.Dimension)
+	default:
+		return nil, fmt.Errorf("неизвестный -params start=%q (допустимо: random, greedy)", mode)
+	}
+	return tour.New(order, m)
 }
 
 // emit печатает одну строку протокола: JSON + перевод строки.

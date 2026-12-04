@@ -24,9 +24,9 @@ func (c Config) withDefaults() Config {
 // проход Or-opt, снова 2-opt — по кругу, пока длина не перестанет убывать.
 // Возвращает итоговую длину и суммарное число улучшающих ходов.
 //
-// progress вызывается после каждого улучшающего хода (для строк прогресса
-// CLI; решение не влияет).
-func LocalSearch(t *tour.Tour, m [][]float64, cfg Config, progress func(iter int64)) (float64, int64) {
+// progress вызывается после каждого улучшающего хода и каждого круга
+// (для строк прогресса CLI; на решение не влияет).
+func LocalSearch(t *tour.Tour, m [][]float64, cfg Config, progress func(iter int64, best float64)) (float64, int64) {
 	cfg = cfg.withDefaults()
 	neigh := NeighborLists(m, cfg.NeighborK)
 	dl := make([]bool, t.Len())
@@ -36,7 +36,7 @@ func LocalSearch(t *tour.Tour, m [][]float64, cfg Config, progress func(iter int
 		moves += TwoOptToConvergence(t, m, neigh, dl, progress)
 		moves += OrOptPass(t, m, dl)
 		if progress != nil {
-			progress(moves)
+			progress(moves, t.Length())
 		}
 		if !(t.Length() < before-eps) {
 			return t.Length(), moves
