@@ -85,7 +85,7 @@ func Run(m [][]float64, r *rng.RNG, cfg Config, budget time.Duration,
 	for time.Now().Before(deadline) {
 		if cfg.SteadyState {
 			// Один потомок сразу вытесняет худшего (если лучше него).
-			p1, p2 := tournament(lens, cfg.TournamentK, r), tournament(lens, cfg.TournamentK, r)
+			p1, p2 := Tournament(lens, cfg.TournamentK, r), Tournament(lens, cfg.TournamentK, r)
 			child := offspring(pop[p1], pop[p2], cfg, r)
 			lc := tour.Length(child, m)
 			evals++
@@ -117,7 +117,7 @@ func Run(m [][]float64, r *rng.RNG, cfg Config, budget time.Duration,
 				newLens = append(newLens, lens[order[i]])
 			}
 			for len(newPop) < cfg.Population {
-				p1, p2 := tournament(lens, cfg.TournamentK, r), tournament(lens, cfg.TournamentK, r)
+				p1, p2 := Tournament(lens, cfg.TournamentK, r), Tournament(lens, cfg.TournamentK, r)
 				child := offspring(pop[p1], pop[p2], cfg, r)
 				newPop = append(newPop, child)
 				newLens = append(newLens, tour.Length(child, m))
@@ -137,7 +137,7 @@ func Run(m [][]float64, r *rng.RNG, cfg Config, budget time.Duration,
 		}
 
 		if progress != nil && gens%int64(cfg.DiversityEvery) == 0 {
-			progress(gens, bestLen, diversity(pop))
+			progress(gens, bestLen, Diversity(pop))
 		}
 		if noImprove >= int64(cfg.Stagnation) {
 			break // план §6.2: остановка по N поколений без улучшения
@@ -159,10 +159,10 @@ func offspring(a, b []int32, cfg Config, r *rng.RNG) []int32 {
 	return child
 }
 
-// tournament выбирает индекс родителя: k случайных особей, выигрывает
+// Tournament выбирает индекс родителя: k случайных особей, выигрывает
 // кратчайший тур; при равных длинах — меньший индекс (детерминизм,
-// независимо от порядка вытягивания).
-func tournament(lens []float64, k int, r *rng.RNG) int {
+// независимо от порядка вытягивания). Используется и меметическим алгоритмом.
+func Tournament(lens []float64, k int, r *rng.RNG) int {
 	best := int(r.Next() % uint64(len(lens)))
 	for i := 1; i < k; i++ {
 		if c := int(r.Next() % uint64(len(lens))); lens[c] < lens[best] || (lens[c] == lens[best] && c < best) {
@@ -172,9 +172,10 @@ func tournament(lens []float64, k int, r *rng.RNG) int {
 	return best
 }
 
-// diversity — нормированное среднее попарное расстояние Хэмминга популяции
+// Diversity — нормированное среднее попарное расстояние Хэмминга популяции
 // (план §6.3): 0 — все одинаковые, ≈1 — максимально разные.
-func diversity(pop [][]int32) float64 {
+// Используется и меметическим алгоритмом.
+func Diversity(pop [][]int32) float64 {
 	if len(pop) < 2 {
 		return 0
 	}

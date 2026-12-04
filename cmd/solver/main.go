@@ -19,6 +19,7 @@ import (
 	"github.com/glaurungh/tspsolver/internal/ga"
 	"github.com/glaurungh/tspsolver/internal/geom"
 	"github.com/glaurungh/tspsolver/internal/ls"
+	"github.com/glaurungh/tspsolver/internal/ma"
 	"github.com/glaurungh/tspsolver/internal/rng"
 	"github.com/glaurungh/tspsolver/internal/tour"
 	"github.com/glaurungh/tspsolver/internal/tsplib"
@@ -214,15 +215,34 @@ func run(args []string, out io.Writer) error {
 			return gaErr
 		}
 		order, best, iters, evals = ord, bestLen, gens, ev
-	default:
-		// Заглушка каркаса для ma — подключается на вехе M5.
-		id := make([]int32, inst.Dimension)
-		for i := range id {
-			id[i] = int32(i)
+	case "ma":
+		if *timeLimit <= 0 {
+			return fmt.Errorf("ma требует положительный -time-limit (например, -time-limit 10s)")
 		}
-		order = id
-		best = tour.Length(id, m)
-		evals = 1
+		cfg := ma.Config{
+			Population:     optInt(hyper, "pop", 0),
+			MutationP:      optFloat(hyper, "pm", 0),
+			CrossoverP:     optFloat(hyper, "pc", 0),
+			TournamentK:    optInt(hyper, "k", 0),
+			Stagnation:     optInt(hyper, "stagnation", 0),
+			RestartFrac:    optFloat(hyper, "restart_frac", 0),
+			ReplaceSimilar: optString(hyper, "replacement", "worst") == "similar",
+			NeighborK:      optInt(hyper, "neighbor_k", 0),
+		}
+		var maProgress func(int64, float64, float64)
+		if progressFn != nil {
+			maProgress = func(gen int64, bestLen float64, div float64) {
+				d := div
+				progressFn(gen, bestLen, &d)
+			}
+		}
+		ord, bestLen, gens, ev, maErr := ma.Run(m, rng.New(*seed), cfg, *timeLimit, maProgress)
+		if maErr != nil {
+			return maErr
+		}
+		order, best, iters, evals = ord, bestLen, gens, ev
+	default:
+		return fmt.Errorf("неизвестный -algo %q (допустимо: %s)", *algo, strings.Join(algoNames, "|"))
 	}
 	// Граница: порядок любого алгоритма обязан быть корректной перестановкой (правило 4).
 	t, err := tour.New(order, m)

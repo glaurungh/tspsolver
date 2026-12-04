@@ -90,7 +90,7 @@ func TestTournamentDeterministic(t *testing.T) {
 	lens := []float64{10, 5, 7, 5, 9}
 	for trial := 0; trial < 50; trial++ {
 		k := 1 + trial%5
-		got := tournament(lens, k, rng.New(int64(trial)))
+		got := Tournament(lens, k, rng.New(int64(trial)))
 		if got < 0 || got >= len(lens) {
 			t.Fatalf("trial %d: индекс вне диапазона: %d", trial, got)
 		}
@@ -112,11 +112,11 @@ func TestTournamentDeterministic(t *testing.T) {
 
 func TestDiversityValues(t *testing.T) {
 	ident := [][]int32{{0, 1, 2, 3}, {0, 1, 2, 3}, {0, 1, 2, 3}}
-	if d := diversity(ident); d != 0 {
+	if d := Diversity(ident); d != 0 {
 		t.Errorf("одинаковые особи: diversity = %v, хочу 0", d)
 	}
 	opposite := [][]int32{{0, 1, 2, 3}, {3, 2, 1, 0}}
-	if d := diversity(opposite); !closeEnough(d, 1) {
+	if d := Diversity(opposite); !closeEnough(d, 1) {
 		t.Errorf("максимально разные: diversity = %v, хочу 1", d)
 	}
 }
