@@ -1,0 +1,193 @@
+// Команда tsp-solver: один запуск — один алгоритм (правило 2), результат —
+// JSON Lines на stdout (Приложение B plan.md). Диагностика — только stderr.
+//
+// На вехе M0 пайплайн печатает валидный протокол для тривиального тура
+// (идентичная перестановка 0..n-1): алгоритмы подключаются вехами M1–M5.
+package main
+
+import (
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"runtime/debug"
+	"strings"
+	"time"
+
+	"github.com/glaurungh/tspsolver/internal/geom"
+	"github.com/glaurungh/tspsolver/internal/tour"
+	"github.com/glaurungh/tspsolver/internal/tsplib"
+)
+
+// algoNames — допустимые значения -algo (порядок фиксирован для сообщений).
+var algoNames = []string{"exact", "bruteforce", "ls", "ils", "ga", "ma"}
+
+// metaLine — первая строка протокола.
+type metaLine struct {
+	Type     string         `json:"type"`
+	Algo     string         `json:"algo"`
+	Instance string         `json:"instance"`
+	Seed     int64          `json:"seed"`
+	N        int            `json:"n"`
+	BudgetMS int64          `json:"budget_ms"`
+	Params   map[string]any `json:"params"`
+}
+
+// resultLine — итоговая строка протокола (всегда последняя).
+type resultLine struct {
+	Type         string         `json:"type"`
+	Algo         string         `json:"algo"`
+	Instance     string         `json:"instance"`
+	Seed         int64          `json:"seed"`
+	Best         float64        `json:"best"`
+	Opt          int64          `json:"opt"`
+	GapPct       float64        `json:"gap_pct"`
+	Tour         []int32        `json:"tour"`
+	TimeToBestMS int64          `json:"time_to_best_ms"`
+	ElapsedMS    int64          `json:"elapsed_ms"`
+	Evals        int64          `json:"evals"`
+	Iters        int64          `json:"iters"`
+	Params       map[string]any `json:"params"`
+	GitHash      string         `json:"git_hash"`
+}
+
+func main() {
+	if err := run(os.Args[1:], os.Stdout); err != nil {
+		fmt.Fprintln(os.Stderr, "tsp-solver:", err)
+		os.Exit(1)
+	}
+}
+
+// run разбирает флаги, грузит инстанс и печатает протокол в out.
+// Вынесена из main для тестируемости.
+func run(args []string, out io.Writer) error {
+	fs := flag.NewFlagSet("tsp-solver", flag.ContinueOnError)
+	algo := fs.String("algo", "", "алгоритм: "+strings.Join(algoNames, "|"))
+	instance := fs.String("instance", "", "путь к .tsp-файлу")
+	seed := fs.Int64("seed", 0, "зерно ГПСЧ (обязателен)")
+	timeLimit := fs.Duration("time-limit", 0, "бюджет времени эвристик (exact игнорирует)")
+	takeFirst := fs.Int("take-first", 0, "взять первые k городов (0 = все)")
+	progress := fs.Bool("progress", false, "печатать строки прогресса")
+	params := fs.String("params", "{}", "JSON с гиперпараметрами")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	// Прогресс печатается циклами алгоритмов (с вехи M1); M0 его не генерирует.
+	_ = progress
+
+	provided := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { provided[f.Name] = true })
+	switch {
+	case !provided["algo"]:
+		return fmt.Errorf("укажите -algo (%s)", strings.Join(algoNames, "|"))
+	case !provided["instance"]:
+		return fmt.Errorf("укажите -instance")
+	case !provided["seed"]:
+		return fmt.Errorf("укажите -seed — воспроизводимость обязательна")
+	}
+	if !validAlgo(*algo) {
+		return fmt.Errorf("неизвестный -algo %q (допустимо: %s)", *algo, strings.Join(algoNames, "|"))
+	}
+
+	var hyper map[string]any
+	if err := json.Unmarshal([]byte(*params), &hyper); err != nil {
+		return fmt.Errorf("-params: %w", err)
+	}
+
+	name := tsplib.InstanceName(*instance)
+	inst, err := tsplib.Load(*instance)
+	if err != nil {
+		return err
+	}
+	if *takeFirst > 0 {
+		if inst, err = inst.TakeFirst(*takeFirst); err != nil {
+			return err
+		}
+	}
+	m, err := geom.Matrix(inst.Coords, inst.EdgeWeightType)
+	if err != nil {
+		return err
+	}
+
+	start := time.Now() // часы — только тайминги протокола, не решения (AGENTS.md §6)
+
+	// M0: тривиальный тур — идентичная перестановка; с M1 здесь встают алгоритмы.
+	id := make([]int32, inst.Dimension)
+	for i := range id {
+		id[i] = int32(i)
+	}
+	t, err := tour.New(id, m)
+	if err != nil {
+		return err
+	}
+	best := t.Length()
+	elapsedMS := time.Since(start).Milliseconds()
+
+	opt := tsplib.Optimum(name)
+	gap := -1.0
+	if opt > 0 {
+		gap = (best - float64(opt)) / float64(opt) * 100
+	}
+
+	if err := emit(out, metaLine{
+		Type:     "meta",
+		Algo:     *algo,
+		Instance: name,
+		Seed:     *seed,
+		N:        inst.Dimension,
+		BudgetMS: (*timeLimit).Milliseconds(),
+		Params:   hyper,
+	}); err != nil {
+		return err
+	}
+	return emit(out, resultLine{
+		Type:         "result",
+		Algo:         *algo,
+		Instance:     name,
+		Seed:         *seed,
+		Best:         best,
+		Opt:          opt,
+		GapPct:       gap,
+		Tour:         t.Order(),
+		TimeToBestMS: elapsedMS, // M0: тривиальный тур готов в момент конца
+		ElapsedMS:    elapsedMS,
+		Evals:        1,
+		Iters:        0,
+		Params:       hyper,
+		GitHash:      gitHash(),
+	})
+}
+
+// validAlgo проверяет имя алгоритма.
+func validAlgo(s string) bool {
+	for _, a := range algoNames {
+		if a == s {
+			return true
+		}
+	}
+	return false
+}
+
+// emit печатает одну строку протокола: JSON + перевод строки.
+func emit(out io.Writer, v any) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return fmt.Errorf("marshal: %w", err)
+	}
+	_, err = fmt.Fprintln(out, string(b))
+	return err
+}
+
+// gitHash возвращает хеш коммита сборки (vcs.revision) или "unknown".
+func gitHash() string {
+	if bi, ok := debug.ReadBuildInfo(); ok {
+		for _, s := range bi.Settings {
+			if s.Key == "vcs.revision" {
+				return s.Value
+			}
+		}
+	}
+	return "unknown"
+}

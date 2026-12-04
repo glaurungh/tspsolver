@@ -1,0 +1,161 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"math"
+	"os"
+	"strings"
+	"testing"
+)
+
+func closeEnough(a, b float64) bool { return math.Abs(a-b) <= 1e-6 }
+
+// tmpTSP пишет минимальный инстанс-квадрат 2×2 (4 города) и возвращает путь.
+func tmpTSP(t *testing.T) string {
+	t.Helper()
+	path := t.TempDir() + "/tmpdemo.tsp"
+	content := "NAME : tmpdemo\nTYPE : TSP\nDIMENSION : 4\nEDGE_WEIGHT_TYPE : EUC_2D\nNODE_COORD_SECTION\n1 0 0\n2 1 0\n3 1 1\n4 0 1\nEOF\n"
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatalf("tmpTSP: %v", err)
+	}
+	return path
+}
+
+// Двум строкам протокола быть: meta первой, result последней (Приложение B).
+func TestRunProtocol(t *testing.T) {
+	path := tmpTSP(t)
+	var buf bytes.Buffer
+	if err := run([]string{"-algo", "exact", "-instance", path, "-seed", "7", "-time-limit", "3s"}, &buf); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("строк %d, хочу 2 (meta, result): %q", len(lines), buf.String())
+	}
+
+	var meta map[string]any
+	if err := json.Unmarshal([]byte(lines[0]), &meta); err != nil {
+		t.Fatalf("meta не JSON: %v", err)
+	}
+	if meta["type"] != "meta" || meta["algo"] != "exact" || meta["instance"] != "tmpdemo" {
+		t.Errorf("meta неверна: %v", meta)
+	}
+	if meta["seed"] != float64(7) || meta["n"] != float64(4) || meta["budget_ms"] != float64(3000) {
+		t.Errorf("meta-числа неверны: %v", meta)
+	}
+	if p, ok := meta["params"].(map[string]any); !ok || len(p) != 0 {
+		t.Errorf("params не пустая карта: %v", meta["params"])
+	}
+
+	var res map[string]any
+	if err := json.Unmarshal([]byte(lines[1]), &res); err != nil {
+		t.Fatalf("result не JSON: %v", err)
+	}
+	if res["type"] != "result" || res["algo"] != "exact" || res["instance"] != "tmpdemo" {
+		t.Errorf("result неверен: %v", res)
+	}
+	// Квадрат 2×2: identity-тур 0-1-2-3-0 имеет длину 4; оптимум неизвестен.
+	if !closeEnough(res["best"].(float64), 4) {
+		t.Errorf("best = %v, хочу 4", res["best"])
+	}
+	if res["opt"] != float64(-1) || res["gap_pct"] != float64(-1) {
+		t.Errorf("opt/gap для неизвестного инстанса: %v / %v", res["opt"], res["gap_pct"])
+	}
+	rawTour, ok := res["tour"].([]any)
+	if !ok || len(rawTour) != 4 {
+		t.Fatalf("tour неверен: %v", res["tour"])
+	}
+	for i, v := range rawTour {
+		if v != float64(i) {
+			t.Errorf("tour[%d] = %v, хочу %d", i, v, i)
+		}
+	}
+	if gh, _ := res["git_hash"].(string); gh == "" {
+		t.Error("git_hash пуст")
+	}
+}
+
+// DoD M0: валидный JSONL на реальном eil51, opt из встроенной таблицы.
+func TestRunEil51(t *testing.T) {
+	var buf bytes.Buffer
+	if err := run([]string{"-algo", "exact", "-instance", "../../data/eil51.tsp", "-seed", "1"}, &buf); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("строк %d, хочу 2", len(lines))
+	}
+	var meta, res map[string]any
+	if err := json.Unmarshal([]byte(lines[0]), &meta); err != nil {
+		t.Fatalf("meta не JSON: %v", err)
+	}
+	if err := json.Unmarshal([]byte(lines[1]), &res); err != nil {
+		t.Fatalf("result не JSON: %v", err)
+	}
+	if meta["n"] != float64(51) || meta["instance"] != "eil51" {
+		t.Errorf("meta: %v", meta)
+	}
+	if res["opt"] != float64(426) {
+		t.Errorf("opt = %v, хочу 426", res["opt"])
+	}
+	best := res["best"].(float64)
+	if best <= 0 || closeEnough(res["gap_pct"].(float64), -1) {
+		t.Errorf("best/gap не согласованы: %v / %v", res["best"], res["gap_pct"])
+	}
+	rawTour, _ := res["tour"].([]any)
+	if len(rawTour) != 51 {
+		t.Fatalf("tour длиной %d, хочу 51", len(rawTour))
+	}
+	seen := make(map[float64]bool)
+	for _, v := range rawTour {
+		city, ok := v.(float64)
+		if !ok || city < 0 || city >= 51 {
+			t.Fatalf("tour не перестановка 0..50: %v", rawTour)
+		}
+		if seen[city] {
+			t.Fatalf("город %v повторяется: %v", city, rawTour)
+		}
+		seen[city] = true
+	}
+}
+
+func TestRunTakeFirst(t *testing.T) {
+	var buf bytes.Buffer
+	if err := run([]string{"-algo", "exact", "-instance", "../../data/eil51.tsp", "-seed", "1", "-take-first", "12"}, &buf); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	var meta map[string]any
+	if err := json.Unmarshal([]byte(strings.Split(strings.TrimSpace(buf.String()), "\n")[0]), &meta); err != nil {
+		t.Fatalf("meta не JSON: %v", err)
+	}
+	if meta["n"] != float64(12) || meta["instance"] != "eil51" {
+		t.Errorf("n/instance после take-first: %v", meta)
+	}
+}
+
+func TestRunErrors(t *testing.T) {
+	path := tmpTSP(t)
+	cases := []struct {
+		name string
+		args []string
+	}{
+		{"нет seed", []string{"-algo", "exact", "-instance", path}},
+		{"нет algo", []string{"-instance", path, "-seed", "1"}},
+		{"нет instance", []string{"-algo", "exact", "-seed", "1"}},
+		{"плохой algo", []string{"-algo", "magic", "-instance", path, "-seed", "1"}},
+		{"битый params", []string{"-algo", "exact", "-instance", path, "-seed", "1", "-params", "{"}},
+		{"нет файла", []string{"-algo", "exact", "-instance", "нет_такого.tsp", "-seed", "1"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			if err := run(c.args, &buf); err == nil {
+				t.Fatalf("ожидалась ошибка, её нет; вывод: %q", buf.String())
+			}
+			if buf.String() != "" {
+				t.Errorf("при ошибке stdout должен быть пуст, там: %q", buf.String())
+			}
+		})
+	}
+}
