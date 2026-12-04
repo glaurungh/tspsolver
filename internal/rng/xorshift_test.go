@@ -48,3 +48,24 @@ func TestFloat64InRange(t *testing.T) {
 		}
 	}
 }
+
+func TestPermutation(t *testing.T) {
+	p := New(3).Permutation(40)
+	if len(p) != 40 {
+		t.Fatalf("длина %d, хочу 40", len(p))
+	}
+	seen := make([]bool, 40)
+	for _, v := range p {
+		if v < 0 || int(v) >= 40 || seen[v] {
+			t.Fatalf("не перестановка 0..39: %v", p)
+		}
+		seen[v] = true
+	}
+	// Детерминизм: тот же seed — та же перестановка.
+	q := New(3).Permutation(40)
+	for i := range p {
+		if p[i] != q[i] {
+			t.Fatalf("один seed дал разные перестановки на позиции %d", i)
+		}
+	}
+}

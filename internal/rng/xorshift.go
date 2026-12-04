@@ -35,3 +35,16 @@ func (r *RNG) Next() uint64 {
 func (r *RNG) Float64() float64 {
 	return float64(r.Next()>>11) / float64(1<<53)
 }
+
+// Permutation возвращает случайную перестановку 0..n-1 (Fisher–Yates).
+func (r *RNG) Permutation(n int) []int32 {
+	p := make([]int32, n)
+	for i := range p {
+		p[i] = int32(i)
+	}
+	for i := n - 1; i > 0; i-- {
+		j := int(r.Next() % uint64(i+1))
+		p[i], p[j] = p[j], p[i]
+	}
+	return p
+}

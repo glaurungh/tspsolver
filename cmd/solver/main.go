@@ -17,6 +17,8 @@ import (
 
 	"github.com/glaurungh/tspsolver/internal/exact"
 	"github.com/glaurungh/tspsolver/internal/geom"
+	"github.com/glaurungh/tspsolver/internal/ls"
+	"github.com/glaurungh/tspsolver/internal/rng"
 	"github.com/glaurungh/tspsolver/internal/tour"
 	"github.com/glaurungh/tspsolver/internal/tsplib"
 )
@@ -156,8 +158,16 @@ func run(args []string, out io.Writer) error {
 			return err
 		}
 		evals = iters // каждая перестановка — одно вычисление длины
+	case "ls":
+		r := rng.New(*seed)
+		tr, err := tour.New(r.Permutation(inst.Dimension), m)
+		if err != nil {
+			return err
+		}
+		length, moves := ls.LocalSearch(tr, m, ls.Config{NeighborK: optInt(hyper, "neighbor_k", 0)}, progressFn)
+		order, best, iters, evals = tr.Order(), length, moves, 1
 	default:
-		// Заглушка каркаса для ls/ils/ga/ma — подключаются вехами M2–M5.
+		// Заглушка каркаса для ils/ga/ma — подключаются вехами M3–M5.
 		id := make([]int32, inst.Dimension)
 		for i := range id {
 			id[i] = int32(i)
@@ -216,6 +226,14 @@ func validAlgo(s string) bool {
 		}
 	}
 	return false
+}
+
+// optInt достаёт целочисленный гиперпараметр из -params (JSON-числа — float64).
+func optInt(hyper map[string]any, key string, def int) int {
+	if v, ok := hyper[key].(float64); ok {
+		return int(v)
+	}
+	return def
 }
 
 // emit печатает одну строку протокола: JSON + перевод строки.
