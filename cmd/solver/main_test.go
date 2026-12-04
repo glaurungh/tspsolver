@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"math"
 	"os"
 	"strings"
@@ -11,11 +12,13 @@ import (
 
 func closeEnough(a, b float64) bool { return math.Abs(a-b) <= 1e-6 }
 
-// tmpTSP пишет минимальный инстанс-квадрат 2×2 (4 города) и возвращает путь.
+// tmpTSP пишет минимальный инстанс-прямоугольник 4×3 (4 города) и возвращает путь.
+// Прямоугольник, а не квадрат: у квадрата 2×2 все пары расстояний = 1 (округление
+// съедает диагональ), и оптимальных туров слишком много для строгой проверки.
 func tmpTSP(t *testing.T) string {
 	t.Helper()
 	path := t.TempDir() + "/tmpdemo.tsp"
-	content := "NAME : tmpdemo\nTYPE : TSP\nDIMENSION : 4\nEDGE_WEIGHT_TYPE : EUC_2D\nNODE_COORD_SECTION\n1 0 0\n2 1 0\n3 1 1\n4 0 1\nEOF\n"
+	content := "NAME : tmpdemo\nTYPE : TSP\nDIMENSION : 4\nEDGE_WEIGHT_TYPE : EUC_2D\nNODE_COORD_SECTION\n1 0 0\n2 4 0\n3 4 3\n4 0 3\nEOF\n"
 	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
 		t.Fatalf("tmpTSP: %v", err)
 	}
@@ -55,9 +58,9 @@ func TestRunProtocol(t *testing.T) {
 	if res["type"] != "result" || res["algo"] != "exact" || res["instance"] != "tmpdemo" {
 		t.Errorf("result неверен: %v", res)
 	}
-	// Квадрат 2×2: identity-тур 0-1-2-3-0 имеет длину 4; оптимум неизвестен.
-	if !closeEnough(res["best"].(float64), 4) {
-		t.Errorf("best = %v, хочу 4", res["best"])
+	// Прямоугольник 4×3: оптимум — периметр 14; оптимум неизвестен таблице.
+	if !closeEnough(res["best"].(float64), 14) {
+		t.Errorf("best = %v, хочу 14", res["best"])
 	}
 	if res["opt"] != float64(-1) || res["gap_pct"] != float64(-1) {
 		t.Errorf("opt/gap для неизвестного инстанса: %v / %v", res["opt"], res["gap_pct"])
@@ -66,20 +69,21 @@ func TestRunProtocol(t *testing.T) {
 	if !ok || len(rawTour) != 4 {
 		t.Fatalf("tour неверен: %v", res["tour"])
 	}
-	for i, v := range rawTour {
-		if v != float64(i) {
-			t.Errorf("tour[%d] = %v, хочу %d", i, v, i)
-		}
+	// Оптимум — периметр в любом из двух направлений; старт — город 0.
+	if rawTour[0] != float64(0) ||
+		!(rawTour[1] == float64(1) && rawTour[2] == float64(2) && rawTour[3] == float64(3)) &&
+			!(rawTour[1] == float64(3) && rawTour[2] == float64(2) && rawTour[3] == float64(1)) {
+		t.Errorf("tour = %v, хочу периметр 0-1-2-3 или 0-3-2-1", rawTour)
 	}
 	if gh, _ := res["git_hash"].(string); gh == "" {
 		t.Error("git_hash пуст")
 	}
 }
 
-// DoD M0: валидный JSONL на реальном eil51, opt из встроенной таблицы.
+// DoD M0: валидный JSONL на реальном eil51 (алгоритм-заглушка ls), opt из таблицы.
 func TestRunEil51(t *testing.T) {
 	var buf bytes.Buffer
-	if err := run([]string{"-algo", "exact", "-instance", "../../data/eil51.tsp", "-seed", "1"}, &buf); err != nil {
+	if err := run([]string{"-algo", "ls", "-instance", "../../data/eil51.tsp", "-seed", "1"}, &buf); err != nil {
 		t.Fatalf("run: %v", err)
 	}
 	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
@@ -118,6 +122,38 @@ func TestRunEil51(t *testing.T) {
 		}
 		seen[city] = true
 	}
+}
+
+// Смок §3.2 в юнит-виде: длины exact и bruteforce на одном срезе обязаны
+// совпасть. Срез 10 городов, чтобы дефолтный go test оставался быстрым
+// (полный смок с k=12 прогоняется вручную, см. отчёт вехи).
+func TestRunExactEqualsBruteforce(t *testing.T) {
+	exactBest := bestOf(t, "exact", 10)
+	bfBest := bestOf(t, "bruteforce", 10)
+	if !closeEnough(exactBest, bfBest) {
+		t.Fatalf("длины разошлись: exact %v != bruteforce %v", exactBest, bfBest)
+	}
+	if exactBest <= 0 {
+		t.Fatalf("best = %v", exactBest)
+	}
+}
+
+func bestOf(t *testing.T, algo string, k int) float64 {
+	t.Helper()
+	var buf bytes.Buffer
+	args := []string{"-algo", algo, "-instance", "../../data/eil51.tsp", "-seed", "1", "-take-first", fmt.Sprintf("%d", k)}
+	if err := run(args, &buf); err != nil {
+		t.Fatalf("run(%s): %v", algo, err)
+	}
+	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("строк %d, хочу 2", len(lines))
+	}
+	var res map[string]any
+	if err := json.Unmarshal([]byte(lines[1]), &res); err != nil {
+		t.Fatalf("result не JSON: %v", err)
+	}
+	return res["best"].(float64)
 }
 
 func TestRunTakeFirst(t *testing.T) {

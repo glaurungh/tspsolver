@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/glaurungh/tspsolver/internal/exact"
 	"github.com/glaurungh/tspsolver/internal/geom"
 	"github.com/glaurungh/tspsolver/internal/tour"
 	"github.com/glaurungh/tspsolver/internal/tsplib"
@@ -52,6 +53,16 @@ type resultLine struct {
 	GitHash      string         `json:"git_hash"`
 }
 
+// progressLine — строка прогресса (только при -progress). Для популяционных
+// алгоритмов (M4+) добавится поле diversity — расширения протокола только
+// добавлением полей (AGENTS.md §9).
+type progressLine struct {
+	Type      string  `json:"type"`
+	Iter      int64   `json:"iter"`
+	Best      float64 `json:"best"`
+	ElapsedMS int64   `json:"elapsed_ms"`
+}
+
 func main() {
 	if err := run(os.Args[1:], os.Stdout); err != nil {
 		fmt.Fprintln(os.Stderr, "tsp-solver:", err)
@@ -73,9 +84,6 @@ func run(args []string, out io.Writer) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-
-	// Прогресс печатается циклами алгоритмов (с вехи M1); M0 его не генерирует.
-	_ = progress
 
 	provided := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { provided[f.Name] = true })
@@ -111,18 +119,58 @@ func run(args []string, out io.Writer) error {
 		return err
 	}
 
-	start := time.Now() // часы — только тайминги протокола, не решения (AGENTS.md §6)
+	start := time.Now() // часы — только тайминги протокола и бюджет, не решения (AGENTS.md §6)
 
-	// M0: тривиальный тур — идентичная перестановка; с M1 здесь встают алгоритмы.
-	id := make([]int32, inst.Dimension)
-	for i := range id {
-		id[i] = int32(i)
+	// Прогресс: точные — раз в секунду (plan.md §4.7), эвристики — ≈250 мс (Прил. B).
+	var progressFn func(iter int64)
+	if *progress {
+		interval := 250 * time.Millisecond
+		if *algo == "exact" || *algo == "bruteforce" {
+			interval = time.Second
+		}
+		last := time.Time{}
+		progressFn = func(iter int64) {
+			now := time.Now()
+			if now.Sub(last) < interval {
+				return
+			}
+			last = now
+			// Точные не имеют incumbent до конца — best = 0 (строка только про живость).
+			_ = emit(out, progressLine{Type: "progress", Iter: iter, Best: 0, ElapsedMS: now.Sub(start).Milliseconds()})
+		}
 	}
-	t, err := tour.New(id, m)
+
+	var order []int32
+	var best float64
+	var iters, evals int64
+	switch *algo {
+	case "exact":
+		order, best, iters, err = exact.HeldKarp(m, progressFn)
+		if err != nil {
+			return err
+		}
+		evals = 1 // полная длина тура считается один раз на финале
+	case "bruteforce":
+		order, best, iters, err = exact.Bruteforce(m, progressFn)
+		if err != nil {
+			return err
+		}
+		evals = iters // каждая перестановка — одно вычисление длины
+	default:
+		// Заглушка каркаса для ls/ils/ga/ma — подключаются вехами M2–M5.
+		id := make([]int32, inst.Dimension)
+		for i := range id {
+			id[i] = int32(i)
+		}
+		order = id
+		best = tour.Length(id, m)
+		evals = 1
+	}
+	// Граница: порядок любого алгоритма обязан быть корректной перестановкой (правило 4).
+	t, err := tour.New(order, m)
 	if err != nil {
 		return err
 	}
-	best := t.Length()
 	elapsedMS := time.Since(start).Milliseconds()
 
 	opt := tsplib.Optimum(name)
@@ -151,10 +199,10 @@ func run(args []string, out io.Writer) error {
 		Opt:          opt,
 		GapPct:       gap,
 		Tour:         t.Order(),
-		TimeToBestMS: elapsedMS, // M0: тривиальный тур готов в момент конца
+		TimeToBestMS: elapsedMS, // точные и каркас: результат готов к моменту конца
 		ElapsedMS:    elapsedMS,
-		Evals:        1,
-		Iters:        0,
+		Evals:        evals,
+		Iters:        iters,
 		Params:       hyper,
 		GitHash:      gitHash(),
 	})
