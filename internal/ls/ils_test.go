@@ -69,7 +69,7 @@ func TestILSRequiresBudget(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	if _, _, _, err := ILS(tr, m, rng.New(2), Config{}, 0, nil); err == nil {
+	if _, _, _, err := ILS(tr, m, rng.New(2), DefaultConfig(), 0, nil); err == nil {
 		t.Fatal("ожидалась ошибка при нулевом бюджете")
 	}
 }
@@ -88,8 +88,8 @@ func TestILSImprovesOrEqual(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	base, _ := LocalSearch(tr, m, Config{}, nil)
-	_, final, iters, err := ILS(tr, m, rng.New(8), Config{}, 2*time.Second, nil)
+	base, _ := LocalSearch(tr, m, DefaultConfig(), nil)
+	_, final, iters, err := ILS(tr, m, rng.New(8), DefaultConfig(), 2*time.Second, nil)
 	if err != nil {
 		t.Fatalf("ILS: %v", err)
 	}
@@ -123,8 +123,8 @@ func TestILSEil51DoD(t *testing.T) {
 		if err != nil {
 			t.Fatalf("New: %v", err)
 		}
-		LocalSearch(tr, m, Config{}, nil)
-		_, final, _, err := ILS(tr, m, rng.New(seed*1000), Config{}, 10*time.Second, nil)
+		LocalSearch(tr, m, DefaultConfig(), nil)
+		_, final, _, err := ILS(tr, m, rng.New(seed*1000), DefaultConfig(), 10*time.Second, nil)
 		if err != nil {
 			t.Fatalf("seed %d: %v", seed, err)
 		}

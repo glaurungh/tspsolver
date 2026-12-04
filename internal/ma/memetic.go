@@ -26,6 +26,7 @@ type Config struct {
 	RestartFrac    float64 // 0.30 — доля худших при перезапуске
 	ReplaceSimilar bool    // false = замена худшего, true = наиболее похожего (A/B, E7)
 	NeighborK      int     // интенсивность LS (0 → 10, полный 2-opt+Or-opt)
+	OrOpt          *bool   // nil = Or-opt включён (дефолт); false = без Or-opt (абляция E7)
 	DiversityEvery int     // интервал мониторинга разнообразия
 }
 
@@ -75,7 +76,14 @@ func Run(m [][]float64, r *rng.RNG, cfg Config, budget time.Duration,
 	}
 	cfg = cfg.withDefaults()
 	deadline := time.Now().Add(budget) // часы — только бюджет (AGENTS.md §6)
-	lsCfg := ls.Config{NeighborK: cfg.NeighborK}
+	useOrOpt := cfg.OrOpt == nil || *cfg.OrOpt
+	lsCfg := ls.Config{
+		NeighborK:    cfg.NeighborK,
+		UseTwoOpt:    true,
+		UseNeighbors: true,
+		UseDontLook:  true,
+		UseOrOpt:     useOrOpt,
+	}
 
 	// Инициализация: случайные перестановки, каждая — до локального оптимума.
 	pop := make([]*tour.Tour, cfg.Population)

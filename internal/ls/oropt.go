@@ -50,7 +50,9 @@ func OrOptPass(t *tour.Tour, m [][]float64, dl []bool) int64 {
 
 			if bestK >= 0 {
 				t.ApplyOrOpt(start, segLen, bestK, bestDelta)
-				dl[p], dl[first], dl[last], dl[s], dl[bestU], dl[bestV] = false, false, false, false, false, false
+				if dl != nil {
+					dl[p], dl[first], dl[last], dl[s], dl[bestU], dl[bestV] = false, false, false, false, false, false
+				}
 				moves++
 			}
 		}

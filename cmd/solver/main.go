@@ -172,7 +172,11 @@ func run(args []string, out io.Writer) error {
 		if terr != nil {
 			return terr
 		}
-		length, moves := ls.LocalSearch(tr, m, ls.Config{NeighborK: optInt(hyper, "neighbor_k", 0)}, pairProgress)
+		lsCfg, aerr := lsCfgFromParams(hyper)
+		if aerr != nil {
+			return aerr
+		}
+		length, moves := ls.LocalSearch(tr, m, lsCfg, pairProgress)
 		order, best, iters, evals = tr.Order(), length, moves, 1
 	case "ils":
 		if *timeLimit <= 0 {
@@ -183,7 +187,10 @@ func run(args []string, out io.Writer) error {
 		if terr != nil {
 			return terr
 		}
-		lsCfg := ls.Config{NeighborK: optInt(hyper, "neighbor_k", 0)}
+		lsCfg, aerr := lsCfgFromParams(hyper)
+		if aerr != nil {
+			return aerr
+		}
 		ls.LocalSearch(tr, m, lsCfg, nil)
 		ord, bestLen, iter, ilErr := ls.ILS(tr, m, r, lsCfg, *timeLimit, pairProgress)
 		if ilErr != nil {
@@ -229,6 +236,8 @@ func run(args []string, out io.Writer) error {
 			ReplaceSimilar: optString(hyper, "replacement", "worst") == "similar",
 			NeighborK:      optInt(hyper, "neighbor_k", 0),
 		}
+		oropt := optBool(hyper, "oropt", true)
+		cfg.OrOpt = &oropt
 		var maProgress func(int64, float64, float64)
 		if progressFn != nil {
 			maProgress = func(gen int64, bestLen float64, div float64) {
@@ -310,6 +319,39 @@ func optFloat(hyper map[string]any, key string, def float64) float64 {
 		return v
 	}
 	return def
+}
+
+// optBool достаёт булев гиперпараметр из -params.
+func optBool(hyper map[string]any, key string, def bool) bool {
+	if v, ok := hyper[key].(bool); ok {
+		return v
+	}
+	return def
+}
+
+// lsCfgFromParams собирает конфиг LS из -params (план §8.3, E2/E3/E5):
+// accel = full (дефолт) | neighbors (без don't-look) | naive (полный
+// перебор без ускорений) | none (только построение тура, для строки NN);
+// oropt = вкл/выкл фазы Or-opt.
+func lsCfgFromParams(hyper map[string]any) (ls.Config, error) {
+	cfg := ls.Config{
+		NeighborK: optInt(hyper, "neighbor_k", 0),
+		UseOrOpt:  optBool(hyper, "oropt", true),
+	}
+	switch optString(hyper, "accel", "full") {
+	case "full":
+		cfg.UseTwoOpt, cfg.UseNeighbors, cfg.UseDontLook = true, true, true
+	case "neighbors":
+		cfg.UseTwoOpt, cfg.UseNeighbors, cfg.UseDontLook = true, true, false
+	case "naive":
+		cfg.UseTwoOpt, cfg.UseNeighbors, cfg.UseDontLook = true, false, false
+	case "none":
+		cfg.UseTwoOpt, cfg.UseNeighbors, cfg.UseDontLook = false, false, false
+	default:
+		return cfg, fmt.Errorf("неизвестный -params accel=%q (full|neighbors|naive|none)",
+			optString(hyper, "accel", ""))
+	}
+	return cfg, nil
 }
 
 // optString достаёт строковый гиперпараметр из -params.

@@ -134,7 +134,7 @@ func TestLocalSearchConverges(t *testing.T) {
 			t.Fatalf("New: %v", err)
 		}
 		initial := tr.Length()
-		final, moves := LocalSearch(tr, m, Config{}, nil)
+		final, moves := LocalSearch(tr, m, DefaultConfig(), nil)
 		if final > initial+1e-9 {
 			t.Fatalf("trial %d: локальный поиск ухудшил тур: %v → %v", trial, initial, final)
 		}
@@ -169,7 +169,7 @@ func TestEil51RandomStartGap(t *testing.T) {
 		if err != nil {
 			t.Fatalf("New: %v", err)
 		}
-		length, _ := LocalSearch(tr, m, Config{}, nil)
+		length, _ := LocalSearch(tr, m, DefaultConfig(), nil)
 		gap := (length - opt) / opt * 100
 		if gap > 8 {
 			t.Errorf("seed %d: gap = %.2f%% > 8%%", seed, gap)
@@ -193,7 +193,7 @@ func TestPcb442ConvergesQuickly(t *testing.T) {
 		t.Fatalf("New: %v", err)
 	}
 	start := time.Now()
-	length, moves := LocalSearch(tr, m, Config{}, nil)
+	length, moves := LocalSearch(tr, m, DefaultConfig(), nil)
 	elapsed := time.Since(start)
 	if elapsed > 10*time.Second {
 		t.Errorf("pcb442 конвергировал за %v — слишком медленно", elapsed)
@@ -216,8 +216,8 @@ func TestLocalSearchDeterminism(t *testing.T) {
 	}
 	tr1, _ := tour.New(rng.New(42).Permutation(51), m)
 	tr2, _ := tour.New(rng.New(42).Permutation(51), m)
-	l1, m1 := LocalSearch(tr1, m, Config{}, nil)
-	l2, m2 := LocalSearch(tr2, m, Config{}, nil)
+	l1, m1 := LocalSearch(tr1, m, DefaultConfig(), nil)
+	l2, m2 := LocalSearch(tr2, m, DefaultConfig(), nil)
 	if !closeEnough(l1, l2) || m1 != m2 {
 		t.Fatalf("одинаковые seed дали разные результаты: %v/%d и %v/%d", l1, m1, l2, m2)
 	}
@@ -225,5 +225,51 @@ func TestLocalSearchDeterminism(t *testing.T) {
 		if tr1.Order()[i] != tr2.Order()[i] {
 			t.Fatalf("туры разошлись на позиции %d", i)
 		}
+	}
+}
+
+// Режимы ускорений для E2/E5 (план §8.3): none не трогает входной тур;
+// наивный 2-opt сходится (без улучшающих ходов) не хуже старта; полный
+// LS не хуже наивного.
+func TestAccelModes(t *testing.T) {
+	in, err := tsplib.Load("../../data/eil51.tsp")
+	if err != nil {
+		t.Fatalf("eil51: %v", err)
+	}
+	m, err := geom.Matrix(in.Coords, in.EdgeWeightType)
+	if err != nil {
+		t.Fatalf("Matrix: %v", err)
+	}
+	perm := rng.New(9).Permutation(51)
+
+	// none: только построение — длина входного тура, ходов нет.
+	tr0, _ := tour.New(append([]int32(nil), perm...), m)
+	input := tr0.Length()
+	l0, moves0 := LocalSearch(tr0, m, Config{}, nil)
+	if !closeEnough(l0, input) || moves0 != 0 {
+		t.Fatalf("none: длина изменилась (%v → %v) или были ходы (%d)", input, l0, moves0)
+	}
+
+	// naive: 2-opt без ускорений — сходится, не хуже старта.
+	permCopy := append([]int32(nil), perm...)
+	tr1, _ := tour.New(permCopy, m)
+	l1, _ := LocalSearch(tr1, m, Config{UseTwoOpt: true}, nil)
+	if l1 > input+1e-9 {
+		t.Fatalf("naive ухудшил тур: %v → %v", input, l1)
+	}
+	if twoOptHasImprovingMove(tr1, m) {
+		t.Fatal("naive не сошёлся: остался улучшающий 2-opt ход")
+	}
+
+	// full: полный LS сходится (не хуже старта). Качество по-поэпизодно
+	// может отличаться от наивного в любую сторону — другой порядок первых
+	// улучшений даёт другой локальный оптимум; E2/E3 сравнивают в среднем.
+	tr2, _ := tour.New(append([]int32(nil), perm...), m)
+	l2, _ := LocalSearch(tr2, m, DefaultConfig(), nil)
+	if l2 > input+1e-9 {
+		t.Fatalf("full ухудшил тур: %v → %v", input, l2)
+	}
+	if twoOptHasImprovingMove(tr2, m) || orOptHasImprovingMove(tr2, m) {
+		t.Fatal("full не сошёлся: остался улучшающий ход")
 	}
 }

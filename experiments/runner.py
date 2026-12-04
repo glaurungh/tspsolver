@@ -230,6 +230,303 @@ def cmd_e4(max_jobs):
     print(f"→ {best_path}: {base}", file=sys.stderr)
 
 
+def instance_dimension(path):
+    """DIMENSION из заголовка .tsp (для выбора бюджета времени)."""
+    with open(path) as f:
+        for line in f:
+            if line.upper().startswith("DIMENSION"):
+                return int(line.split(":")[1])
+    raise ValueError(f"нет DIMENSION в {path}")
+
+
+def budget_for(instance):
+    """Равный бюджет времени (план §8.2 п.2): 10 c для n ≤ 105, 60 c для n ≥ 280."""
+    n = instance_dimension(DATA / f"{instance}.tsp")
+    return "10s" if n <= 105 else "60s"
+
+
+def go_version():
+    try:
+        out = subprocess.run(["go", "version"], capture_output=True, text=True, timeout=10)
+        return out.stdout.strip().split()[2]
+    except Exception:
+        return ""
+
+
+def cpu_model():
+    try:
+        for line in open("/proc/cpuinfo"):
+            if "model name" in line:
+                return line.split(":", 1)[1].strip()
+    except Exception:
+        pass
+    return "unknown"
+
+
+def run_parallel(tasks, fn, jobs, label=""):
+    """Пул потоков над subprocess-задачами: сбор gap-статистики (plan §8.2 п.3).
+    ВАЖНО: для timing-экспериментов не использовать — только последовательно."""
+    rows = []
+    t0 = time.perf_counter()
+    with ThreadPoolExecutor(max_workers=jobs) as ex:
+        futures = [ex.submit(fn, t) for t in tasks]
+        for i, f in enumerate(as_completed(futures), 1):
+            rows.append(f.result())
+            if i % 50 == 0:
+                print(f"  {label}{i}/{len(tasks)} ({i / (time.perf_counter() - t0):.1f} прогонов/с)",
+                      file=sys.stderr)
+    return rows
+
+
+# ---------- E2: ускорения LS на pcb442 (строго последовательно, timing!) ----------
+
+E2_INSTANCE = "pcb442"
+E2_MODES = [("naive", {"accel": "naive"}), ("neighbors", {"accel": "neighbors"}),
+            ("full", {"accel": "full"})]
+E2_SEEDS = 10
+E2_FIELDS = ["mode", "instance", "seed", "best", "gap_pct", "time_ms", "git_hash"]
+
+
+def cmd_e2():
+    if not SOLVER.exists():
+        sys.exit("нет бинарника tsp-solver — соберите: go build -o tsp-solver ./cmd/solver")
+    RESULTS.mkdir(exist_ok=True)
+    rows = []
+    for mode, params in E2_MODES:
+        # Прогрев перед замерами (plan §8.2 п.5), затем последовательные прогоны.
+        solve("ls", DATA / f"{E2_INSTANCE}.tsp", 0, time_limit="60s", params=params)
+        for seed in range(E2_SEEDS):
+            out = solve("ls", DATA / f"{E2_INSTANCE}.tsp", seed, time_limit="60s", params=params)
+            res = out["result"]
+            rows.append({"mode": mode, "instance": E2_INSTANCE, "seed": seed,
+                         "best": res["best"], "gap_pct": res["gap_pct"],
+                         "time_ms": res["elapsed_ms"], "git_hash": res["git_hash"][:12]})
+            print(f"e2 {mode} s={seed}: {res['elapsed_ms']} мс", file=sys.stderr)
+    with open(RESULTS / "e2.csv", "w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=E2_FIELDS)
+        w.writeheader()
+        w.writerows(rows)
+    print(f"→ {RESULTS / 'e2.csv'}", file=sys.stderr)
+
+
+# ---------- E3: качество LS: старты, Or-opt, мультистарт vs ILS ----------
+
+E3_INSTANCES = ["eil51", "kroA100"]
+E3_SEEDS = 30
+E3_BUDGET = "10s"
+E3_VARIANTS = [
+    ("ls_random", "ls", {"accel": "full"}),
+    ("ls_greedy", "ls", {"accel": "full", "start": "greedy"}),
+    ("ls_no_oropt", "ls", {"accel": "full", "oropt": False}),
+    ("ils", "ils", {}),
+]
+E3_FIELDS = ["variant", "instance", "seed", "best", "gap_pct", "time_ms", "git_hash"]
+
+
+def e3_one(task):
+    variant, algo, params, inst, seed = task
+    out = solve(algo, DATA / f"{inst}.tsp", seed, time_limit=E3_BUDGET, params=params)
+    res = out["result"]
+    return {"variant": variant, "instance": inst, "seed": seed, "best": res["best"],
+            "gap_pct": res["gap_pct"], "time_ms": res["elapsed_ms"],
+            "git_hash": res["git_hash"][:12]}
+
+
+def e3_multistart_one(task):
+    """Мультистарт: 5 независимых LS по 2 c (суммарно 10 c), лучший результат."""
+    inst, seed = task
+    best, best_gap, total = None, None, 0
+    for i in range(5):
+        out = solve("ls", DATA / f"{inst}.tsp", seed * 10 + i, time_limit="2s",
+                    params={"accel": "full"})
+        res = out["result"]
+        total += res["elapsed_ms"]
+        if best is None or res["best"] < best:
+            best, best_gap = res["best"], res["gap_pct"]
+    return {"variant": "multistart", "instance": inst, "seed": seed, "best": best,
+            "gap_pct": best_gap, "time_ms": total, "git_hash": res["git_hash"][:12]}
+
+
+def cmd_e3(jobs):
+    tasks = [(v, a, p, inst, s) for v, a, p in E3_VARIANTS
+             for inst in E3_INSTANCES for s in range(E3_SEEDS)]
+    rows = run_parallel(tasks, e3_one, jobs, "e3 ")
+    ms_tasks = [(inst, s) for inst in E3_INSTANCES for s in range(E3_SEEDS)]
+    rows += run_parallel(ms_tasks, e3_multistart_one, jobs, "e3 ms ")
+    with open(RESULTS / "e3.csv", "w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=E3_FIELDS)
+        w.writeheader()
+        w.writerows(rows)
+    print(f"→ {RESULTS / 'e3.csv'}", file=sys.stderr)
+
+
+# ---------- E5: главная таблица: NN/ls/ILS/ГА/МА на test, 30 seed ----------
+
+E5_TEST = ["eil51", "berlin52", "a280", "pcb442", "att532"]
+E5_SEEDS = 30
+E5_METHODS = [
+    ("nn", "ls", {"accel": "none", "start": "greedy"}),
+    ("ls", "ls", {"accel": "full"}),
+    ("ils", "ils", {}),
+    ("ga", "ga", {}),
+    ("ma", "ma", {}),
+]
+E5_FIELDS = ["algo", "instance", "seed", "best", "gap_pct", "time_to_best_ms",
+             "total_ms", "evals", "git_hash", "go_version", "cpu", "params_json"]
+
+
+def e5_one(task):
+    method, algo, params, inst, seed = task
+    out = solve(algo, DATA / f"{inst}.tsp", seed, time_limit=budget_for(inst), params=params)
+    res = out["result"]
+    row = {"algo": method, "instance": inst, "seed": seed, "best": res["best"],
+           "gap_pct": res["gap_pct"], "time_to_best_ms": res["time_to_best_ms"],
+           "total_ms": res["elapsed_ms"], "evals": res["evals"],
+           "git_hash": res["git_hash"][:12], "go_version": go_version(),
+           "cpu": cpu_model(), "params_json": json.dumps(params, sort_keys=True)}
+    return row, res["tour"]
+
+
+def cmd_e5(jobs):
+    tasks = [(m, a, p, inst, s) for m, a, p in E5_METHODS
+             for inst in E5_TEST for s in range(E5_SEEDS)]
+    print(f"E5: {len(tasks)} прогонов", file=sys.stderr)
+    rows, tours = [], {}
+    best_gap = {}
+    t0 = time.perf_counter()
+    with ThreadPoolExecutor(max_workers=jobs) as ex:
+        futures = [ex.submit(e5_one, t) for t in tasks]
+        for i, f in enumerate(as_completed(futures), 1):
+            row, tour = f.result()
+            rows.append(row)
+            key = (row["algo"], row["instance"])
+            if key not in best_gap or row["gap_pct"] < best_gap[key]:
+                best_gap[key] = row["gap_pct"]
+                tours[f"{row['algo']}_{row['instance']}"] = tour
+            if i % 50 == 0:
+                print(f"  e5 {i}/{len(tasks)} ({i / (time.perf_counter() - t0):.2f} прогонов/с)",
+                      file=sys.stderr)
+    with open(RESULTS / "e5.csv", "w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=E5_FIELDS)
+        w.writeheader()
+        w.writerows(rows)
+    (RESULTS / "e5_tours.json").write_text(json.dumps(tours))
+    print(f"→ {RESULTS / 'e5.csv'}", file=sys.stderr)
+
+
+# ---------- E6: кривые сходимости gap(t) ----------
+
+E6_INSTANCES = ["eil51", "kroA100", "pcb442"]
+E6_SEEDS = 30
+E6_METHODS = [("ls", "ls", {"accel": "full"}), ("ils", "ils", {}),
+              ("ga", "ga", {}), ("ma", "ma", {})]
+E6_FIELDS = ["algo", "instance", "seed", "t_ms", "iter", "best"]
+
+
+def e6_one(task):
+    method, algo, params, inst, seed = task
+    out = solve(algo, DATA / f"{inst}.tsp", seed, time_limit=budget_for(inst),
+                params=params, progress=True)
+    res = out["result"]
+    rows = [{"algo": method, "instance": inst, "seed": seed, "t_ms": p["elapsed_ms"],
+             "iter": p["iter"], "best": p["best"]} for p in out["progress"]]
+    # Финальная точка: быстрые алгоритмы (LS сходится за десятки мс) успевают
+    # закончиться до первого throttled-прогресса — без этой точки кривая
+    # выглядела бы плоской на начальной длине.
+    rows.append({"algo": method, "instance": inst, "seed": seed,
+                 "t_ms": max(res["elapsed_ms"], 1), "iter": res["iters"],
+                 "best": res["best"]})
+    final = {"algo": method, "instance": inst, "seed": seed, "best": res["best"],
+             "gap_pct": res["gap_pct"]}
+    return rows, final
+
+
+def cmd_e6(jobs):
+    tasks = [(m, a, p, inst, s) for m, a, p in E6_METHODS
+             for inst in E6_INSTANCES for s in range(E6_SEEDS)]
+    print(f"E6: {len(tasks)} прогонов с -progress", file=sys.stderr)
+    prog_rows, final_rows = [], []
+    with ThreadPoolExecutor(max_workers=jobs) as ex:
+        futures = [ex.submit(e6_one, t) for t in tasks]
+        for i, f in enumerate(as_completed(futures), 1):
+            rows, final = f.result()
+            prog_rows += rows
+            final_rows.append(final)
+            if i % 25 == 0:
+                print(f"  e6 {i}/{len(tasks)}", file=sys.stderr)
+    with open(RESULTS / "e6_progress.csv", "w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=E6_FIELDS)
+        w.writeheader()
+        w.writerows(prog_rows)
+    with open(RESULTS / "e6_result.csv", "w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=["algo", "instance", "seed", "best", "gap_pct"])
+        w.writeheader()
+        w.writerows(final_rows)
+    print(f"→ {RESULTS / 'e6_progress.csv'} ({len(prog_rows)} строк)", file=sys.stderr)
+
+
+# ---------- E7: абляция МА (жёсткие инстансы: на лёгких все варианты дают 0) ----------
+
+E7_INSTANCES = ["pcb442", "att532"]
+E7_SEEDS = 10
+E7_VARIANTS = [
+    ("ma_full", {}),
+    ("ma_no_mutation", {"pm": 1e-9}),
+    ("ma_no_restart", {"stagnation": 1000000}),
+    ("ma_no_oropt", {"oropt": False}),
+]
+E7_FIELDS = ["variant", "instance", "seed", "best", "gap_pct", "time_ms",
+             "git_hash", "params_json"]
+
+
+def e7_one(task):
+    variant, params, inst, seed = task
+    out = solve("ma", DATA / f"{inst}.tsp", seed, time_limit=budget_for(inst), params=params)
+    res = out["result"]
+    return {"variant": variant, "instance": inst, "seed": seed, "best": res["best"],
+            "gap_pct": res["gap_pct"], "time_ms": res["elapsed_ms"],
+            "git_hash": res["git_hash"][:12], "params_json": json.dumps(params, sort_keys=True)}
+
+
+def cmd_e7(jobs):
+    tasks = [(v, p, inst, s) for v, p in E7_VARIANTS
+             for inst in E7_INSTANCES for s in range(E7_SEEDS)]
+    rows = run_parallel(tasks, e7_one, jobs, "e7 ")
+    with open(RESULTS / "e7.csv", "w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=E7_FIELDS)
+        w.writeheader()
+        w.writerows(rows)
+    print(f"→ {RESULTS / 'e7.csv'}", file=sys.stderr)
+
+
+# ---------- E8: разнообразие популяций ГА vs МА ----------
+
+E8_INSTANCES = ["eil51", "kroA100"]
+E8_SEEDS = 5
+E8_BUDGET = "10s"
+E8_FIELDS = ["algo", "instance", "seed", "gen", "diversity"]
+
+
+def e8_one(task):
+    algo, inst, seed = task
+    out = solve(algo, DATA / f"{inst}.tsp", seed, time_limit=E8_BUDGET,
+                params={}, progress=True)
+    return [{"algo": algo, "instance": inst, "seed": seed, "gen": p["iter"],
+             "diversity": p["diversity"]} for p in out["progress"] if "diversity" in p]
+
+
+def cmd_e8(jobs):
+    tasks = [(a, inst, s) for a in ("ga", "ma") for inst in E8_INSTANCES
+             for s in range(E8_SEEDS)]
+    rows = run_parallel(tasks, e8_one, jobs, "e8 ")
+    flat = [r for chunk in rows for r in chunk]
+    with open(RESULTS / "e8.csv", "w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=E8_FIELDS)
+        w.writeheader()
+        w.writerows(flat)
+    print(f"→ {RESULTS / 'e8.csv'} ({len(flat)} строк)", file=sys.stderr)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -241,6 +538,14 @@ def main():
     p4 = sub.add_parser("e4", help="сетка гиперпараметров ГА на train (E4)")
     p4.add_argument("--jobs", type=int, default=min(16, (os.cpu_count() or 2)),
                     help="параллельных прогонов (только gap-статистика)")
+    for name, help_ in (("e2", "ускорения LS на pcb442, строго последовательно (E2)"),
+                        ("e3", "качество LS: старты/Or-opt/мультистарт vs ILS (E3)"),
+                        ("e5", "главная таблица: NN/ls/ILS/ГА/МА, 30 seed (E5)"),
+                        ("e6", "кривые сходимости gap(t) с -progress (E6)"),
+                        ("e7", "абляция МА (E7)"),
+                        ("e8", "разнообразие популяций ГА vs МА (E8)")):
+        p = sub.add_parser(name, help=help_)
+        p.add_argument("--jobs", type=int, default=min(16, (os.cpu_count() or 2)))
     args = ap.parse_args()
     if args.cmd == "gen-e1":
         gen_e1(args.max_n)
@@ -248,6 +553,18 @@ def main():
         cmd_e1(args.max_n)
     elif args.cmd == "e4":
         cmd_e4(args.jobs)
+    elif args.cmd == "e2":
+        cmd_e2()
+    elif args.cmd == "e3":
+        cmd_e3(args.jobs)
+    elif args.cmd == "e5":
+        cmd_e5(args.jobs)
+    elif args.cmd == "e6":
+        cmd_e6(args.jobs)
+    elif args.cmd == "e7":
+        cmd_e7(args.jobs)
+    elif args.cmd == "e8":
+        cmd_e8(args.jobs)
 
 
 if __name__ == "__main__":
