@@ -8,28 +8,45 @@ Timing-прогоны — строго последовательно (plan.md �
 Подкоманды (каркас M1; остальные сетки добавляются вехами M2–M6):
   gen-e1 [--max-n N]   — сгенерировать случайные инстансы E1 в results/instances/
   e1 [--max-n N]       — «стена» точных алгоритмов: время и память по n → results/e1.csv
+  e4 [--jobs N]        — сетка гиперпараметров ГА на train-инстансах (plan §6.4) → results/e4.csv
+
+Параллельность (--jobs) допустима только для сбора статистики gap (E4);
+timing-прогоны (E1) выполняются строго последовательно (AGENTS.md §4 п.10).
 """
 
 import argparse
 import csv
 import json
+import os
 import random
 import re
 import shutil
 import subprocess
 import sys
 import time
+from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SOLVER = ROOT / "tsp-solver"
 RESULTS = ROOT / "results"
 INSTANCES = RESULTS / "instances"
+DATA = ROOT / "data"
 
 E1_NS = list(range(10, 23, 2))  # 10, 12, ..., 22
 E1_PER_N = 5
 E1_FIELDS = ["algo", "n", "instance", "seed", "best", "time_ms", "wall_ms",
              "peak_mem_kb", "git_hash"]
+
+# E4: подбор гиперпараметров ГА — только train-инстансы (AGENTS.md §4 п.9).
+TRAIN_INSTANCES = ["kroA100", "lin105"]
+E4_SEEDS = 10
+E4_BUDGET_S = 10
+E4_DEFAULTS = {"pop": 100, "pm": 0.1, "pc": 0.9, "k": 3, "elitism": 0.02,
+               "replacement": "generational"}
+E4_FIELDS = ["stage", "params_json", "instance", "seed", "best", "gap_pct",
+             "time_ms", "git_hash"]
 
 
 def solve(algo, instance, seed, take_first=None, time_limit=None, progress=False,
@@ -138,6 +155,81 @@ def cmd_e1(max_n):
     print(f"→ {RESULTS / 'e1.csv'}", file=sys.stderr)
 
 
+def e4_run_one(task):
+    """Один запуск ГА для сетки E4: (stage, cfg, instance, seed) → строка CSV."""
+    stage, cfg, inst, seed = task
+    out = solve("ga", DATA / f"{inst}.tsp", seed, time_limit=f"{E4_BUDGET_S}s", params=cfg)
+    res = out["result"]
+    return {
+        "stage": stage,
+        "params_json": json.dumps(cfg, sort_keys=True),
+        "instance": inst,
+        "seed": seed,
+        "best": res["best"],
+        "gap_pct": res["gap_pct"],
+        "time_ms": res["elapsed_ms"],
+        "git_hash": res["git_hash"][:12],
+    }
+
+
+def cmd_e4(max_jobs):
+    """Стадийный поиск гиперпараметров ГА — координатный спуск по трём
+    стадиям плана §6.4; метрика — средний gap по train-инстансам и seed'ам.
+    Параллельность — только сбор gap-статистики (plan §8.2 п.3)."""
+    if not SOLVER.exists():
+        sys.exit("нет бинарника tsp-solver — соберите: go build -o tsp-solver ./cmd/solver")
+    RESULTS.mkdir(exist_ok=True)
+    base = dict(E4_DEFAULTS)
+    stages = [
+        (1, [{"pop": p, "pm": m} for p in (50, 100, 200, 400)
+             for m in (0.05, 0.1, 0.2)]),
+        (2, [{"pc": p, "k": k} for p in (0.7, 0.9, 1.0) for k in (2, 3, 5)]),
+        (3, [{"elitism": e, "replacement": r} for e in (0.01, 0.02, 0.05)
+             for r in ("generational", "steady-state")]),
+    ]
+    all_rows = []
+    for stage_no, variants in stages:
+        tasks = []
+        for v in variants:
+            cfg = dict(base)
+            cfg.update(v)
+            for inst in TRAIN_INSTANCES:
+                for seed in range(E4_SEEDS):
+                    tasks.append((stage_no, cfg, inst, seed))
+        print(f"E4 стадия {stage_no}: {len(variants)} конфигураций, "
+              f"{len(tasks)} прогонов", file=sys.stderr)
+        t0 = time.perf_counter()
+        with ThreadPoolExecutor(max_workers=max_jobs) as ex:
+            futures = [ex.submit(e4_run_one, t) for t in tasks]
+            done = 0
+            for f in as_completed(futures):
+                all_rows.append(f.result())
+                done += 1
+                if done % 20 == 0:
+                    rate = done / (time.perf_counter() - t0)
+                    print(f"  {done}/{len(tasks)} ({rate:.1f} прогонов/с)",
+                          file=sys.stderr)
+        agg = defaultdict(list)
+        for row in all_rows:
+            if row["stage"] == stage_no:
+                agg[row["params_json"]].append(row["gap_pct"])
+        ranked = sorted(agg.items(), key=lambda kv: sum(kv[1]) / len(kv[1]))
+        best_params, gaps = ranked[0]
+        best_mean = sum(gaps) / len(gaps)
+        base.update(json.loads(best_params))
+        print(f"E4 стадия {stage_no}: лучший конфиг {best_params} "
+              f"(средний gap {best_mean:.2f}%) → base: {base}", file=sys.stderr)
+
+    with open(RESULTS / "e4.csv", "w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=E4_FIELDS)
+        w.writeheader()
+        w.writerows(all_rows)
+    best_path = RESULTS / "e4_best.json"
+    best_path.write_text(json.dumps({"config": base}, ensure_ascii=False, indent=2) + "\n")
+    print(f"→ {RESULTS / 'e4.csv'}", file=sys.stderr)
+    print(f"→ {best_path}: {base}", file=sys.stderr)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -146,11 +238,16 @@ def main():
     p1.add_argument("--max-n", type=int, default=22, help="максимальное n (24 — если хватит RAM)")
     p2 = sub.add_parser("e1", help="стена точных алгоритмов (E1)")
     p2.add_argument("--max-n", type=int, default=22, help="максимальное n (24 — если хватит RAM)")
+    p4 = sub.add_parser("e4", help="сетка гиперпараметров ГА на train (E4)")
+    p4.add_argument("--jobs", type=int, default=min(16, (os.cpu_count() or 2)),
+                    help="параллельных прогонов (только gap-статистика)")
     args = ap.parse_args()
     if args.cmd == "gen-e1":
         gen_e1(args.max_n)
     elif args.cmd == "e1":
         cmd_e1(args.max_n)
+    elif args.cmd == "e4":
+        cmd_e4(args.jobs)
 
 
 if __name__ == "__main__":

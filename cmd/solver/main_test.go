@@ -170,6 +170,35 @@ func TestRunTakeFirst(t *testing.T) {
 	}
 }
 
+// §11 M4+: мониторинг разнообразия печатается в progress-строке (diversity).
+func TestRunGaDiversityInProgress(t *testing.T) {
+	path := tmpTSP(t)
+	var buf bytes.Buffer
+	if err := run([]string{"-algo", "ga", "-instance", path, "-seed", "1",
+		"-time-limit", "300ms", "-progress"}, &buf); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	sawProgress, sawDiversity := false, false
+	for _, line := range strings.Split(strings.TrimSpace(buf.String()), "\n") {
+		var obj map[string]any
+		if err := json.Unmarshal([]byte(line), &obj); err != nil {
+			t.Fatalf("не JSON: %v", err)
+		}
+		if obj["type"] == "progress" {
+			sawProgress = true
+			if _, ok := obj["diversity"]; ok {
+				sawDiversity = true
+			}
+			if d, ok := obj["diversity"].(float64); ok && (d < 0 || d > 1) {
+				t.Errorf("diversity = %v вне [0,1]", d)
+			}
+		}
+	}
+	if !sawProgress || !sawDiversity {
+		t.Fatalf("нет progress-строк с diversity: sawProgress=%v sawDiversity=%v", sawProgress, sawDiversity)
+	}
+}
+
 func TestRunErrors(t *testing.T) {
 	path := tmpTSP(t)
 	cases := []struct {
